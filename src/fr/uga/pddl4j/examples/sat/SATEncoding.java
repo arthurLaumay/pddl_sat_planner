@@ -3,42 +3,21 @@ package fr.uga.pddl4j.examples.sat;
 import fr.uga.pddl4j.plan.Plan;
 import fr.uga.pddl4j.plan.SequentialPlan;
 import fr.uga.pddl4j.problem.Problem;
+import fr.uga.pddl4j.problem.operator.Action;
+import fr.uga.pddl4j.problem.operator.Condition;
+import fr.uga.pddl4j.problem.operator.Effect;
 import org.sat4j.core.Vec;
 import org.sat4j.core.VecInt;
 import org.sat4j.specs.IVecInt;
 
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
 /**
  * Encoding of a planning problem into a SAT formula (CNF), and decoding of a
  * model of this formula into a plan.
- *
- * <p>
- * The formula for a plan of maximum size n must be satisfiable if and only if
- * there is a plan of at most n steps. Each fluent at each time step and each
- * action at each time step must be represented by a SAT variable.
- * </p>
- *
- * <p>
- * SAT4J reminders:
- * </p>
- * <ul>
- * <li>a variable is a strictly positive integer (1, 2, 3, ...): 0 is not a
- * valid variable;</li>
- * <li>a literal is a variable x (x is true) or its opposite -x (x is false);</li>
- * <li>a clause is an IVecInt: new VecInt(new int[] {x, -y, z}) means
- * (x OR NOT y OR z);</li>
- * <li>add a clause to the formula with: clauses.push(new VecInt(new int[] {...}));</li>
- * <li>a model returned by the solver is an int[] containing, for each variable
- * v, v if v is true and -v if v is false.</li>
- * </ul>
- *
- * <p>
- * See {@link Helpers} to know how to access the fluents, the actions, the
- * initial state and the goal of the problem.
- * </p>
- *
- * <p>
- * TODO (students): complete all the methods of this class.
- * </p>
  */
 public class SATEncoding {
 
@@ -48,17 +27,65 @@ public class SATEncoding {
     private final Problem problem;
 
     /**
+     * Number of fluents in the problem.
+     */
+    private final int nbFluents;
+
+    /**
+     * Number of actions in the problem.
+     */
+    private final int nbActions;
+
+    /**
+     * For each fluent index f, the list of action indices that add f (positive effect).
+     */
+    private final List<List<Integer>> adders;
+
+    /**
+     * For each fluent index f, the list of action indices that delete f (negative effect).
+     */
+    private final List<List<Integer>> deleters;
+
+    /**
      * Creates the encoding of a problem.
      *
      * @param problem the problem to encode.
      */
     public SATEncoding(Problem problem) {
         this.problem = problem;
+        this.nbFluents = problem.getFluents().size();
+        List<Action> actions = problem.getActions();
+        this.nbActions = actions.size();
+
+        this.adders = new ArrayList<>(this.nbFluents);
+        this.deleters = new ArrayList<>(this.nbFluents);
+        for (int f = 0; f < this.nbFluents; f++) {
+            this.adders.add(new ArrayList<>());
+            this.deleters.add(new ArrayList<>());
+        }
+
+        for (int a = 0; a < this.nbActions; a++) {
+            Effect eff = actions.get(a).getUnconditionalEffect();
+            for (int f : Helpers.getFluentIndices(eff.getPositiveFluents())) {
+                this.adders.get(f).add(a);
+            }
+            for (int f : Helpers.getFluentIndices(eff.getNegativeFluents())) {
+                this.deleters.get(f).add(a);
+            }
+        }
     }
 
     // ==================================================================================
     // VARIABLES OF THE FORMULA
     // ==================================================================================
+
+    private int fluentVarAt(int fluentIndex, int step) {
+        return step * this.nbFluents + fluentIndex + 1;
+    }
+
+    private int actionVarAt(int actionIndex, int step, int sizePlan) {
+        return (sizePlan + 1) * this.nbFluents + step * this.nbActions + actionIndex + 1;
+    }
 
     /**
      * Returns the number of variables of the formula for a plan of maximum size
@@ -68,8 +95,7 @@ public class SATEncoding {
      * @return the number of variables.
      */
     public int getNumberOfVariables(int sizePlan) {
-        // TODO
-        return 0;
+        return (sizePlan + 1) * this.nbFluents + sizePlan * this.nbActions;
     }
 
     // ==================================================================================
@@ -77,63 +103,108 @@ public class SATEncoding {
     // ==================================================================================
 
     /**
-     * Encodes the initial state.
-     *
-     * @param clauses the formula to which the clauses are added.
+     * Encodes the initial state at step 0.
      */
     private void encodeInitialState(Vec<IVecInt> clauses) {
-        // TODO
+        for (int f : Helpers.getFluentIndices(this.problem.getInitialState().getPositiveFluents())) {
+            clauses.push(new VecInt(new int[]{fluentVarAt(f, 0)}));
+        }
+        for (int f : Helpers.getFluentIndices(Helpers.getNegativeFluentsOfInitialState(this.problem))) {
+            clauses.push(new VecInt(new int[]{-fluentVarAt(f, 0)}));
+        }
     }
 
     /**
-     * Encodes the goal.
-     *
-     * @param sizePlan the maximum size of the plan.
-     * @param clauses  the formula to which the clauses are added.
+     * Encodes the goal at step sizePlan.
      */
     private void encodeGoal(int sizePlan, Vec<IVecInt> clauses) {
-        // TODO
+        Condition goal = this.problem.getGoal();
+        for (int f : Helpers.getFluentIndices(goal.getPositiveFluents())) {
+            clauses.push(new VecInt(new int[]{fluentVarAt(f, sizePlan)}));
+        }
+        for (int f : Helpers.getFluentIndices(goal.getNegativeFluents())) {
+            clauses.push(new VecInt(new int[]{-fluentVarAt(f, sizePlan)}));
+        }
     }
 
     /**
-     * Encodes the actions: their preconditions and their effects.
-     *
-     * @param sizePlan the maximum size of the plan.
-     * @param clauses  the formula to which the clauses are added.
+     * Encodes the actions: preconditions at t, positive and negative effects at t+1.
      */
     private void encodeActions(int sizePlan, Vec<IVecInt> clauses) {
-        // TODO
+        List<Action> actions = this.problem.getActions();
+        for (int t = 0; t < sizePlan; t++) {
+            for (int a = 0; a < this.nbActions; a++) {
+                int aVar = actionVarAt(a, t, sizePlan);
+                Action action = actions.get(a);
+
+                Condition pre = action.getPrecondition();
+                for (int p : Helpers.getFluentIndices(pre.getPositiveFluents())) {
+                    clauses.push(new VecInt(new int[]{-aVar, fluentVarAt(p, t)}));
+                }
+                for (int p : Helpers.getFluentIndices(pre.getNegativeFluents())) {
+                    clauses.push(new VecInt(new int[]{-aVar, -fluentVarAt(p, t)}));
+                }
+
+                Effect eff = action.getUnconditionalEffect();
+                for (int e : Helpers.getFluentIndices(eff.getPositiveFluents())) {
+                    clauses.push(new VecInt(new int[]{-aVar, fluentVarAt(e, t + 1)}));
+                }
+                for (int e : Helpers.getFluentIndices(eff.getNegativeFluents())) {
+                    clauses.push(new VecInt(new int[]{-aVar, -fluentVarAt(e, t + 1)}));
+                }
+            }
+        }
     }
 
     /**
-     * Encodes the explanatory frame axioms: if a fluent changes its value between
-     * two consecutive time steps, an action that can cause this change was
-     * executed.
-     *
-     * @param sizePlan the maximum size of the plan.
-     * @param clauses  the formula to which the clauses are added.
+     * Encodes the explanatory frame axioms between t and t+1.
      */
     private void encodeFrameAxioms(int sizePlan, Vec<IVecInt> clauses) {
-        // TODO
+        for (int t = 0; t < sizePlan; t++) {
+            for (int f = 0; f < this.nbFluents; f++) {
+                int fCurr = fluentVarAt(f, t);
+                int fNext = fluentVarAt(f, t + 1);
+
+                // ~f_t AND f_{t+1} -> OR_{a in adders(f)} a_t
+                List<Integer> addActs = this.adders.get(f);
+                int[] addClause = new int[2 + addActs.size()];
+                addClause[0] = fCurr;
+                addClause[1] = -fNext;
+                for (int i = 0; i < addActs.size(); i++) {
+                    addClause[2 + i] = actionVarAt(addActs.get(i), t, sizePlan);
+                }
+                clauses.push(new VecInt(addClause));
+
+                // f_t AND ~f_{t+1} -> OR_{a in deleters(f)} a_t
+                List<Integer> delActs = this.deleters.get(f);
+                int[] delClause = new int[2 + delActs.size()];
+                delClause[0] = -fCurr;
+                delClause[1] = fNext;
+                for (int i = 0; i < delActs.size(); i++) {
+                    delClause[2 + i] = actionVarAt(delActs.get(i), t, sizePlan);
+                }
+                clauses.push(new VecInt(delClause));
+            }
+        }
     }
 
     /**
-     * Encodes the mutual exclusion of the actions: at most one action is executed
-     * at each time step.
-     *
-     * @param sizePlan the maximum size of the plan.
-     * @param clauses  the formula to which the clauses are added.
+     * Encodes pairwise action mutexes (at most one action per time step).
      */
     private void encodeActionMutex(int sizePlan, Vec<IVecInt> clauses) {
-        // TODO
+        for (int t = 0; t < sizePlan; t++) {
+            for (int a1 = 0; a1 < this.nbActions; a1++) {
+                int v1 = actionVarAt(a1, t, sizePlan);
+                for (int a2 = a1 + 1; a2 < this.nbActions; a2++) {
+                    int v2 = actionVarAt(a2, t, sizePlan);
+                    clauses.push(new VecInt(new int[]{-v1, -v2}));
+                }
+            }
+        }
     }
 
     /**
-     * Encodes the problem into a CNF formula that is satisfiable if and only if
-     * there is a plan of at most sizePlan steps.
-     *
-     * @param sizePlan the maximum size of the plan.
-     * @return the clauses of the formula.
+     * Encodes the problem into a CNF formula.
      */
     public Vec<IVecInt> encode(int sizePlan) {
         Vec<IVecInt> clauses = new Vec<>();
@@ -151,16 +222,29 @@ public class SATEncoding {
 
     /**
      * Builds the plan from a model of the formula.
-      * Use plan.add(plan.size(), action) to add an action at the end of the plan
-     * (the actions must be added in the order of the time steps).
-     *
-     * @param model    the model returned by the SAT solver.
-     * @param sizePlan the maximum size of the plan.
-     * @return the plan.
      */
     public Plan decode(int[] model, int sizePlan) {
         Plan plan = new SequentialPlan();
-        // TODO
+        if (model == null) {
+            return plan;
+        }
+
+        Map<Integer, Boolean> assignment = new HashMap<>(model.length * 2);
+        for (int lit : model) {
+            if (lit != 0) {
+                assignment.put(Math.abs(lit), lit > 0);
+            }
+        }
+
+        List<Action> actions = this.problem.getActions();
+        for (int t = 0; t < sizePlan; t++) {
+            for (int a = 0; a < this.nbActions; a++) {
+                int v = actionVarAt(a, t, sizePlan);
+                if (Boolean.TRUE.equals(assignment.get(v))) {
+                    plan.add(plan.size(), actions.get(a));
+                }
+            }
+        }
         return plan;
     }
 }

@@ -8,9 +8,17 @@ the model returned by the solver).
 
 - `SAT.java`: the planner (main loop, call to SAT4J, plan validation with VAL).
   Nothing to modify.
-- `SATEncoding.java`: **to complete**.
 - `Helpers.java`: how to access the fluents, actions, initial state and goal of
   a problem, and how to display them.
+
+### Ajout / Modification :
+- `SATEncoding.java`:
+  - Numérotation des variables propositionnelles (fluents à $t \in [0, T]$ et actions à $t \in [0, T-1]$).
+  - Encodage CNF : état initial, but, préconditions/effets des actions, frame axioms explicatifs et exclusion mutuelle par paires (1 action par étape).
+  - Décodage du modèle SAT4J en `SequentialPlan`.
+- `benchmark.py` : script Python qui compile le projet, lance **SAT** et **HSP** sur les 4 domaines (10 premiers problèmes par domaine), enregistre les métriques dans `results.csv` et génère les 8 graphiques dans `figures/`.
+- `results.csv` & `figures/` : données brutes et courbes comparatives (temps d'exécution et makespan), triées par difficulté croissante pour HSP.
+- `rapport_sat_planner.pdf` : rapport final avec les 8 figures et l'analyse comparative.
 
 ## Content
 
